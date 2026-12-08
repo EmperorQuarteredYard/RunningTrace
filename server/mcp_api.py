@@ -15,6 +15,7 @@ from typing import Any
 from mcp.server import Server
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, ListToolsResult, TextContent, Tool
+from pydantic import ValidationError
 
 from . import __version__
 from .config import settings
@@ -46,27 +47,38 @@ def get_tool_spec(name: str) -> dict[str, Any] | None:
     return None
 
 
+def _error_message(exc: Exception) -> str:
+    if isinstance(exc, ValidationError):
+        parts = []
+        for error in exc.errors():
+            location = ".".join(str(part) for part in error.get("loc", ()))
+            message = str(error.get("msg", "参数不合法"))
+            parts.append(f"{location}: {message}" if location else message)
+        return "参数错误：" + "；".join(parts)
+    return str(exc) or exc.__class__.__name__
+
+
+def _error_result(name: str, message: str) -> dict[str, Any]:
+    payload = {"error": message}
+    return {
+        "name": name,
+        "is_error": True,
+        "content": json.dumps(payload, ensure_ascii=False),
+        "result": payload,
+    }
+
+
 def invoke_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
     """执行工具，返回统一的 {name, is_error, content, result}。"""
     tool_map = {tool.name: tool for tool in load_tools()}
     tool = tool_map.get(name)
     if tool is None:
-        return {
-            "name": name,
-            "is_error": True,
-            "content": json.dumps({"error": f"未知工具：{name}"}, ensure_ascii=False),
-            "result": None,
-        }
+        return _error_result(name, f"未知工具：{name}")
 
     try:
         raw = tool.invoke(arguments or {})
     except Exception as exc:  # 参数校验失败、数据源异常等
-        return {
-            "name": name,
-            "is_error": True,
-            "content": str(exc),
-            "result": None,
-        }
+        return _error_result(name, _error_message(exc))
 
     content = raw if isinstance(raw, str) else json.dumps(raw, ensure_ascii=False, default=str)
     try:

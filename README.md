@@ -1,44 +1,45 @@
 # RunningTrace
 
-校园操场人流观测与预测。左侧用跑道示意当前选定时刻的预计人数，右侧调整时间；数据来自只读的 `观测数据集.xlsx`，查询与预测由 DeepSeek 在 LangChain 工具上下文中完成。
+校园操场人流观测与预测。左侧用跑道示意当前选定时刻的预计人数，右侧调整时间；数据来自只读的 `datas/观测数据集.xlsx`。客户端查询由 DeepSeek 在 LangChain 工具上下文中完成；其他服务器可以通过标准 MCP 或 REST 接口直接调用同一套工具。
 
 ## 架构
 
 ```
-React (client/)  ──20 分钟轮询──▶  GET /api/headcount
-                                      │
-                                      ▼
-                              FastAPI (server/app.py)
+React (client/) ──20 分钟轮询──▶ GET /api/headcount
                                       │ 提示词 + 工具列表
                                       ▼
-                          LangChain ChatDeepSeek (官方 API)
+                          LangChain ChatDeepSeek
                                       │ tool_calls
                                       ▼
-                      server/tools/（pkgutil 动态加载）
-                        query_running_headcount_history
-                        predict_running_headcount
+其他服务器 ──MCP /mcp──────────────▶ tools/（pkgutil 动态加载）
+          ──REST /mcp/tools...────▶   ├─ query_running_headcount_history
+                                      └─ predict_running_headcount
                                       │
                                       ▼
-                          观测数据集.xlsx（openpyxl 只读）
+                        datas/观测数据集.xlsx（openpyxl 只读）
 ```
 
-外部只能访问 HTTP 接口，**不能直接执行工具**。每次轮询（以及用户手动改时间）都会真正调用一次模型：模型读入系统提示词和工具列表，调用预测工具，再输出固定格式的 JSON；服务端校验模型给出的 `count` 必须与工具返回值一致。
+- 浏览器只访问 `/api/headcount`，每次轮询（以及用户改时间）都会调用一次模型；模型读入提示词和工具列表，调用预测工具，再输出固定 JSON，服务端校验 `count` 与工具返回值一致。
+- 其他服务器通过 `/mcp`（标准 MCP Streamable HTTP）或 `/mcp/tools...`（REST 镜像，`/api/mcp/...` 等价）获取工具列表、工具详情并调用工具。
+- 所有工具均为只读，不会修改观测数据。
 
 ## 目录
 
 ```
-观测数据集.xlsx        唯一数据源，运行期间只读
+datas/观测数据集.xlsx   唯一数据源，运行期间只读
+tools/                  工具包（项目根目录，pkgutil 动态发现）
+  __init__.py           load_tools()
+  registry.py           @register_tool 注册表
+  headcount_history.py
+  headcount_forecast.py
 server/
-  app.py               FastAPI 应用与接口
-  serve.py             启动 Web 服务器（python -m server）
-  agent.py             LangChain + DeepSeek 工具调用
-  analytics.py         历史统计与线性回归口径
-  data_source.py       xlsx 只读加载，按 mtime/size 自动重载
-  tools/               工具包，放入模块即可被动态发现
-    registry.py        注册表与 @register_tool
-    headcount_history.py
-    headcount_forecast.py
-client/                React + Vite 前端（构建产物在 client/dist）
+  app.py                FastAPI 应用与接口
+  mcp_api.py            MCP 服务、REST 工具目录/调用
+  serve.py              启动 Web 服务器（python -m server）
+  agent.py              LangChain + DeepSeek 工具调用
+  analytics.py          历史统计与线性回归口径
+  data_source.py        xlsx 只读加载，按 mtime/size 自动重载
+client/                 React + Vite 前端（构建产物在 client/dist）
 ```
 
 ## 快速开始
@@ -57,14 +58,14 @@ cd ..
 # 项目根目录已生成 .env（Key 为空），直接编辑并填入：
 # DEEPSEEK_API_KEY=sk-...
 
-# 4. 启动（API 与构建好的网页一起提供）
+# 4. 启动（API、MCP 与构建好的网页一起提供）
 python -m server
 # 打开 http://127.0.0.1:8000
 ```
 
-没有 `.env` 或未填 Key 时，服务和网页仍能启动，人数接口会返回 `503` 并说明原因；填入 Key 后重启即可。
+没有 Key 时，服务和网页仍能启动；客户端人数接口返回 `503`，但 MCP/REST 工具接口不依赖模型，可以直接使用。数据文件路径可通过 `DATA_FILE` 覆盖，默认是 `datas/观测数据集.xlsx`。
 
-开发模式下可以分开跑：
+开发模式：
 
 ```bash
 python -m server --reload          # 后端 :8000
@@ -73,9 +74,9 @@ cd client && npm run dev           # 前端 :5173，/api 已代理到 :8000
 
 ## 接口
 
-### `GET /api/headcount`
+### 1. 客户端数据查询：`GET /api/headcount`
 
-前端轮询入口，由模型计算并格式化返回。
+前端轮询入口，由模型调用预测工具并格式化返回。
 
 | 参数 | 说明 |
 | --- | --- |
@@ -108,28 +109,86 @@ cd client && npm run dev           # 前端 :5173，/api 已代理到 :8000
 }
 ```
 
-模型输出不是合法 JSON、没有先调用工具，或 `count` 与工具结果不一致时，服务端会追加纠正提示重试；最终仍失败则返回 `502`，不会把不一致的数字交给前端。
+模型输出不是合法 JSON、没有先调用工具，或 `count` 与工具结果不一致时，服务端会追加纠正提示重试；最终仍失败则返回 `502`。
 
-### `POST /api/ask`
+### 2. MCP 工具目录：列表与详情
 
-自然语言问答，模型可自行调用全部工具。
+| 接口 | 说明 |
+| --- | --- |
+| `GET /mcp/tools` | 可用工具列表：`name`、`description`、`input_schema`（`/api/mcp/tools` 为等价别名） |
+| `GET /mcp/tools/{name}` | 工具详情：说明与完整参数 JSON Schema（`/api/mcp/tools/{name}` 为等价别名） |
+| `POST /mcp` | 标准 MCP Streamable HTTP：`initialize`、`tools/list`（列表与详情都在 `inputSchema` 中） |
 
-```json
-{"message": "上周三晚上八点大概有多少人跑步？", "history": []}
+```bash
+curl http://127.0.0.1:8000/mcp/tools
+curl http://127.0.0.1:8000/mcp/tools/predict_running_headcount
 ```
 
-返回 `answer`、`tool_calls`、`model`、`usage`。
+标准 MCP 使用 JSON-RPC 2.0，`/mcp` 与 `/mcp/` 等价：
 
-### 其他
+```bash
+curl -X POST http://127.0.0.1:8000/mcp \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+```
 
+MCP 客户端配置（Streamable HTTP）示例：
+
+```json
+{
+  "mcpServers": {
+    "runningtrace": {
+      "type": "http",
+      "url": "http://127.0.0.1:8000/mcp"
+    }
+  }
+}
+```
+
+### 3. MCP 工具调用
+
+| 接口 | 说明 |
+| --- | --- |
+| `POST /mcp/tools/{name}/call` | REST 调用，body：`{"arguments": {...}}`（`/api/mcp/...` 为等价别名） |
+| `POST /mcp` | 标准 MCP `tools/call` |
+
+```bash
+curl -X POST http://127.0.0.1:8000/mcp/tools/predict_running_headcount/call \
+  -H "Content-Type: application/json" \
+  -d '{"arguments":{"start_date":"2026-10-08","end_date":"2026-12-01","target_datetime":"2026-12-08T20:00"}}'
+```
+
+返回统一结构：
+
+```json
+{
+  "name": "predict_running_headcount",
+  "is_error": false,
+  "content": "55",
+  "result": 55
+}
+```
+
+标准 MCP 调用：
+
+```bash
+curl -X POST http://127.0.0.1:8000/mcp \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"predict_running_headcount","arguments":{"start_date":"2026-10-08","end_date":"2026-12-01","target_datetime":"2026-12-08T20:00"}}}'
+```
+
+### 辅助接口
+
+- `POST /api/ask`：自然语言问答，模型可自行调用全部工具（示例：`{"message":"上周三晚上八点大概有多少人跑步？","history":[]}`）。
 - `GET /api/meta`：数据源概况（日期范围、场次、有效/缺测条数）。
-- `GET /api/tools`：当前动态加载到的工具名称、说明与参数 JSON Schema。
 - `GET /api/health`：服务、数据源、模型配置状态。
 - `GET /docs`：FastAPI 自动文档。
 
 ## 工具
 
-两个工具都在 `server/tools/` 包内，导入时通过 `@register_tool` 登记；`load_tools()` 用 `pkgutil.iter_modules` 自动发现，**新增工具不需要改任何注册清单**。
+两个工具都在项目根目录 `tools/` 包内，导入时通过 `@register_tool` 登记；`load_tools()` 用 `pkgutil.iter_modules` 自动发现，**新增工具不需要改任何注册清单，也不需要改 MCP 配置**。
 
 1. `query_running_headcount_history(start_date, end_date)` →
    返回 JSON：`overview`（区间有效观测的平均数、中位数、样本数、极值）、`detail`（每天的均值/中位数/峰值时刻/时间窗口/天气）、`time_profile`（每个 5 分钟时刻的平均人数）。
@@ -140,7 +199,7 @@ cd client && npm run dev           # 前端 :5173，/api 已代理到 :8000
 新增工具示例：
 
 ```python
-# server/tools/my_tool.py
+# tools/my_tool.py
 from pydantic import BaseModel, Field
 from .registry import register_tool
 
@@ -152,11 +211,11 @@ def my_tool(query: str) -> str:
     return "结果"
 ```
 
-重启后 `/api/tools` 与模型都会自动看到它。
+重启后 `/mcp/tools`、`/mcp` 的 `tools/list` 与模型都会自动看到它。
 
 ## 数据口径
 
-- `观测数据集.xlsx` 是唯一数据源，服务端不写入；文件在服务停止期间被人工修改也没关系，`(mtime, size)` 一变就整体重读。
+- `datas/观测数据集.xlsx` 是唯一数据源，服务端不写入；文件在服务停止期间被人工修改也没关系，`(mtime, size)` 一变就整体重读。
 - 人数为整数，`0` 是有效观测；空单元格（合计为空）表示缺测，不参与统计。
 - 「合计」只在 A、B 两区都有效时有值；文件若给出 A、B 但合计为空，会按 `A+B` 兜底。
 - 缺测样本（如 11-16 换电中断、11-18 B 区遮挡）不会污染均值和中位数。
@@ -173,5 +232,6 @@ def my_tool(query: str) -> str:
 ## 说明
 
 - 模型需要具备 function calling 能力，默认使用 `deepseek-chat`。
-- 轮询接口会消耗模型 token；前端只在每 20 分钟、手动刷新或调整时间时请求。
+- 客户端轮询接口会消耗模型 token；MCP/REST 工具接口直接执行工具，不经过模型。
+- MCP 默认无鉴权，且 `HOST` 默认只监听 `127.0.0.1`；如果要给其他机器上的服务器使用，请自行控制网络边界或在前面加鉴权代理。
 - 工具为只读操作，不会修改观测数据。

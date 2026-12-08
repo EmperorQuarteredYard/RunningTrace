@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
@@ -39,10 +40,19 @@ def _default_training_range() -> tuple[str, str]:
 
 
 def create_app() -> FastAPI:
+    mcp_app = create_mcp_http_app()
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        # Mount 的子应用不会自动执行 lifespan，这里手动启动 MCP 会话管理器
+        async with mcp_app.router.lifespan_context(mcp_app):
+            yield
+
     app = FastAPI(
         title="RunningTrace API",
         version=__version__,
-        description="校园操场跑步人数查询 / 线性回归预测 / DeepSeek 工具调用",
+        description="校园操场跑步人数查询 / 线性回归预测 / MCP 工具接口",
+        lifespan=lifespan,
     )
     app.add_middleware(
         CORSMiddleware,
@@ -51,6 +61,13 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @app.middleware("http")
+    async def normalize_mcp_path(request, call_next):
+        # Starlette 的 Mount 只匹配带尾斜杠的子路径；让 /mcp 与 /mcp/ 等价
+        if request.scope.get("path") == "/mcp":
+            request.scope["path"] = "/mcp/"
+        return await call_next(request)
 
     @app.get("/api/health")
     def health() -> dict:
@@ -80,11 +97,13 @@ def create_app() -> FastAPI:
     # ---- MCP 工具接口（REST 镜像；标准 MCP 在 /mcp） ----
 
     @app.get("/api/mcp/tools")
+    @app.get("/mcp/tools")
     def mcp_tools() -> dict:
         """可用工具列表。"""
         return {"tools": tool_specs()}
 
     @app.get("/api/mcp/tools/{name}")
+    @app.get("/mcp/tools/{name}")
     def mcp_tool_detail(name: str) -> dict:
         """工具详情：说明与参数 JSON Schema。"""
         spec = get_tool_spec(name)
@@ -93,6 +112,7 @@ def create_app() -> FastAPI:
         return spec
 
     @app.post("/api/mcp/tools/{name}/call")
+    @app.post("/mcp/tools/{name}/call")
     def mcp_tool_call(name: str, payload: ToolCallRequest) -> dict:
         """调用工具，返回统一结构 {name, is_error, content, result}。"""
         if get_tool_spec(name) is None:
@@ -137,7 +157,7 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # 标准 MCP Streamable HTTP：POST/GET /mcp
-    app.mount("/mcp", create_mcp_http_app())
+    app.mount("/mcp", mcp_app)
 
     dist = settings.client_dist
     if (dist / "index.html").exists():
