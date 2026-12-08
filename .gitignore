@@ -1,0 +1,7 @@
+.env
+__pycache__/
+*.py[cod]
+*.log
+server.log
+client/node_modules/
+client/shots/
