@@ -218,7 +218,7 @@ export default function App() {
         />
 
         <footer className="stage-foot">
-          <span>数据源 观测数据集.xlsx · 只读</span>
+          <span>数据源 datas/观测数据集.xlsx（只读）</span>
           <span>
             {training
               ? `训练区间 ${training.start_date} 至 ${training.end_date}`

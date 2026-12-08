@@ -1,7 +1,7 @@
 """LangChain + DeepSeek 官方接口的工具调用 Agent。
 
 只使用 LangChain 的 bind_tools + 手工工具循环，避免依赖额外的 agent
-框架版本；工具本身由 server.tools 动态发现。外部接口只能调用模型，
+框架版本；工具本身由项目根目录 tools/ 动态发现。外部接口只能调用模型，
 不能直接执行工具。
 """
 
@@ -19,7 +19,7 @@ from langchain_deepseek import ChatDeepSeek
 from .analytics import AnalyticsError, parse_date, parse_datetime
 from .config import Settings, settings
 from .data_source import DataSourceError, dataset_meta
-from .tools import load_tools
+from tools import load_tools
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +35,7 @@ class AgentError(RuntimeError):
 SYSTEM_PROMPT = """你是「RunningTrace」校园操场人流助手，帮助用户查询和预测操场上跑步的人数。
 
 规则：
-1. 数据唯一来源是观测数据集.xlsx（只读），只能用提供的工具取数，不要编造数字。
+1. 数据唯一来源是 datas/观测数据集.xlsx（只读），只能用提供的工具取数，不要编造数字。
 2. 历史查询用 query_running_headcount_history(start_date, end_date)，日期格式 YYYY-MM-DD。
 3. 人数预测用 predict_running_headcount(start_date, end_date, target_datetime)，
    时间点格式 YYYY-MM-DDTHH:MM。该工具返回一个整数（人）。

@@ -6,7 +6,7 @@ import json
 
 from pydantic import BaseModel, Field
 
-from ..analytics import AnalyticsError, history_summary
+from server.analytics import AnalyticsError, history_summary
 from .registry import register_tool
 
 

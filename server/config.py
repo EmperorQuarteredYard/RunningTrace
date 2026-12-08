@@ -37,7 +37,7 @@ def _env_origins() -> tuple[str, ...]:
 class Settings:
     project_root: Path = PROJECT_ROOT
     # 唯一数据源，只读
-    data_file: Path = field(default_factory=lambda: _env_path("DATA_FILE", "观测数据集.xlsx"))
+    data_file: Path = field(default_factory=lambda: _env_path("DATA_FILE", "datas/观测数据集.xlsx"))
     # 构建后的前端目录
     client_dist: Path = field(default_factory=lambda: _env_path("CLIENT_DIST", "client/dist"))
 

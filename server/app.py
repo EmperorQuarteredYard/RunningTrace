@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -15,7 +16,7 @@ from .agent import AgentConfigError, AgentError, ask, poll_headcount
 from .analytics import AnalyticsError
 from .config import settings
 from .data_source import DataSourceError, dataset_meta
-from .tools import load_tools
+from .mcp_api import create_mcp_http_app, get_tool_spec, invoke_tool, tool_specs
 
 
 class ChatTurn(BaseModel):
@@ -26,6 +27,10 @@ class ChatTurn(BaseModel):
 class AskRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000, description="用户问题")
     history: list[ChatTurn] = Field(default_factory=list, description="之前的对话轮次")
+
+
+class ToolCallRequest(BaseModel):
+    arguments: dict[str, Any] = Field(default_factory=dict, description="工具参数")
 
 
 def _default_training_range() -> tuple[str, str]:
@@ -72,17 +77,27 @@ def create_app() -> FastAPI:
         except DataSourceError as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 
-    @app.get("/api/tools")
-    def tools() -> dict:
-        result = []
-        for tool in load_tools():
-            schema = None
-            if tool.args_schema is not None:
-                schema = tool.args_schema.model_json_schema()
-            result.append(
-                {"name": tool.name, "description": tool.description, "args_schema": schema}
-            )
-        return {"tools": result}
+    # ---- MCP 工具接口（REST 镜像；标准 MCP 在 /mcp） ----
+
+    @app.get("/api/mcp/tools")
+    def mcp_tools() -> dict:
+        """可用工具列表。"""
+        return {"tools": tool_specs()}
+
+    @app.get("/api/mcp/tools/{name}")
+    def mcp_tool_detail(name: str) -> dict:
+        """工具详情：说明与参数 JSON Schema。"""
+        spec = get_tool_spec(name)
+        if spec is None:
+            raise HTTPException(status_code=404, detail=f"未知工具：{name}")
+        return spec
+
+    @app.post("/api/mcp/tools/{name}/call")
+    def mcp_tool_call(name: str, payload: ToolCallRequest) -> dict:
+        """调用工具，返回统一结构 {name, is_error, content, result}。"""
+        if get_tool_spec(name) is None:
+            raise HTTPException(status_code=404, detail=f"未知工具：{name}")
+        return invoke_tool(name, payload.arguments)
 
     @app.get("/api/headcount")
     def headcount(
@@ -120,6 +135,9 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # 标准 MCP Streamable HTTP：POST/GET /mcp
+    app.mount("/mcp", create_mcp_http_app())
 
     dist = settings.client_dist
     if (dist / "index.html").exists():
